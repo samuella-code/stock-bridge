@@ -220,15 +220,6 @@ def load_user(i): return db.session.get(User,int(i))
 class SocialIdentity(db.Model):
     """Stable provider subject; no OAuth tokens are retained."""
     id = db.Column(db.Integer, primary_key=True)
-    staging_test_run_id = db.Column(
-        db.String(32),
-        db.ForeignKey('staging_email_test_runs.run_id', ondelete='RESTRICT'),
-        nullable=True,
-    )
-    staging_test_run = db.relationship(
-        'StagingEmailTestRun', back_populates='outbox_records',
-        foreign_keys=[staging_test_run_id],
-    )
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
     provider = db.Column(db.String(16), nullable=False)
     provider_subject = db.Column(db.String(255), nullable=False)
@@ -528,6 +519,15 @@ class AdminReminderFeedback(db.Model):
 class EmailOutbox(db.Model):
     """Immutable inventory event snapshot; never contains transport credentials."""
     id = db.Column(db.Integer, primary_key=True)
+    staging_test_run_id = db.Column(
+        db.String(32),
+        db.ForeignKey('staging_email_test_runs.run_id', ondelete='RESTRICT'),
+        nullable=True,
+    )
+    staging_test_run = db.relationship(
+        'StagingEmailTestRun', back_populates='outbox_records',
+        foreign_keys=[staging_test_run_id],
+    )
     business_id = db.Column(db.Integer, db.ForeignKey('business.id', ondelete='CASCADE'), nullable=False)
     recipient_user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
     recipient_email = db.Column(db.String(180), nullable=False)
