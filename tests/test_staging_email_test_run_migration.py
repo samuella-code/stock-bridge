@@ -98,6 +98,22 @@ def test_upgrade_emits_registry_fk_and_immutability_triggers_without_connecting(
 
 
 def test_downgrade_refuses_to_destroy_durable_run_history():
+    statements = []
+    engine = create_mock_engine(
+        'postgresql://',
+        lambda sql, *a, **kw: statements.append(str(sql)),
+    )
+    connection = engine.connect()
+    context = MigrationContext.configure(connection=connection)
     migration = load_migration()
-    with pytest.raises(RuntimeError, match='durable Staging email test-run authorization history'):
-        migration.downgrade()
+
+    # Supply an offline PostgreSQL Alembic context. The migration must raise
+    # before issuing any destructive SQL; no database connection is opened.
+    with Operations.context(context):
+        with pytest.raises(
+            RuntimeError,
+            match='durable Staging email test-run authorization history',
+        ):
+            migration.downgrade()
+
+    assert statements == []
