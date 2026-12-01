@@ -263,9 +263,50 @@ class NotificationPreference(db.Model):
     weekly_summary_email = db.Column(db.Boolean, nullable=False, default=False, server_default='false')
 
 
+class StagingEmailTestRun(db.Model):
+    """Durable authorization record for one bounded Staging email test run.
+
+    Run identity and lifecycle timestamps are database-immutable. Revocation is
+    one-way; expired and revoked rows are retained as permanent audit history.
+    """
+    __tablename__ = 'staging_email_test_runs'
+
+    run_id = db.Column(db.String(32), primary_key=True)
+    started_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    expires_at = db.Column(db.DateTime(timezone=True), nullable=False)
+    revoked_at = db.Column(db.DateTime(timezone=True))
+    created_at = db.Column(
+        db.DateTime(timezone=True), nullable=False,
+    )
+    outbox_records = db.relationship(
+        'EmailOutbox', back_populates='staging_test_run',
+        passive_deletes='all',
+    )
+    __table_args__ = (
+        db.CheckConstraint(
+            "run_id ~ '^[0-9a-f]{32}$'",
+            name='ck_staging_email_test_run_id_format',
+        ).ddl_if(dialect='postgresql'),
+        db.CheckConstraint(
+            "expires_at = started_at + INTERVAL '1 hour'",
+            name='ck_staging_email_test_run_one_hour_window',
+        ).ddl_if(dialect='postgresql'),
+        db.Index('ix_staging_email_test_runs_expiry', 'expires_at'),
+    )
+
+
 class EmailOutbox(db.Model):
     """Immutable inventory event snapshot; never contains transport credentials."""
     id = db.Column(db.Integer, primary_key=True)
+    staging_test_run_id = db.Column(
+        db.String(32),
+        db.ForeignKey('staging_email_test_runs.run_id', ondelete='RESTRICT'),
+        nullable=True,
+    )
+    staging_test_run = db.relationship(
+        'StagingEmailTestRun', back_populates='outbox_records',
+        foreign_keys=[staging_test_run_id],
+    )
     business_id = db.Column(db.Integer, db.ForeignKey('business.id', ondelete='CASCADE'), nullable=False)
     recipient_user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
     recipient_email = db.Column(db.String(180), nullable=False)
@@ -287,6 +328,7 @@ class EmailOutbox(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     __table_args__ = (
         db.Index('ix_email_outbox_due', 'status', 'next_attempt_at', 'claim_expires_at'),
+        db.Index('ix_email_outbox_staging_test_run', 'staging_test_run_id'),
         db.CheckConstraint("status IN ('pending','processing','sent','retry','failed','suppressed')", name='ck_email_outbox_status'),
         db.CheckConstraint('attempt_count >= 0 AND max_attempts > 0', name='ck_email_outbox_attempts'),
     )
