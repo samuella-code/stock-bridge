@@ -277,7 +277,6 @@ class StagingEmailTestRun(db.Model):
     revoked_at = db.Column(db.DateTime(timezone=True))
     created_at = db.Column(
         db.DateTime(timezone=True), nullable=False,
-        server_default=db.func.clock_timestamp(),
     )
     outbox_records = db.relationship(
         'EmailOutbox', back_populates='staging_test_run',

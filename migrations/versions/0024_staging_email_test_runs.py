@@ -1,8 +1,8 @@
 """Add durable, immutable Staging email test-run authorization records.
 
-The database triggers protect ordinary application DML. PostgreSQL table
-owners and superusers can disable triggers, so production role separation must
-ensure the application connection is not a table owner or superuser.
+PostgreSQL enforces the registry invariants with constraints and triggers.
+SQLite migration support is retained for the repository's schema-regression
+tests; it does not emulate PostgreSQL trigger enforcement.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -14,47 +14,71 @@ depends_on = None
 
 
 def upgrade():
+    bind = op.get_bind()
+    is_postgresql = bind.dialect.name == 'postgresql'
+    is_sqlite = bind.dialect.name == 'sqlite'
+
+    registry_constraints = [
+        sa.PrimaryKeyConstraint('run_id', name='pk_staging_email_test_runs'),
+    ]
+    if is_postgresql:
+        registry_constraints.extend([
+            sa.CheckConstraint(
+                "run_id ~ '^[0-9a-f]{32}$'",
+                name='ck_staging_email_test_run_id_format',
+            ),
+            sa.CheckConstraint(
+                "expires_at = started_at + INTERVAL '1 hour'",
+                name='ck_staging_email_test_run_one_hour_window',
+            ),
+        ])
+
     op.create_table(
         'staging_email_test_runs',
         sa.Column('run_id', sa.String(length=32), nullable=False),
         sa.Column('started_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
         sa.Column('revoked_at', sa.DateTime(timezone=True), nullable=True),
-        sa.Column(
-            'created_at', sa.DateTime(timezone=True), nullable=False,
-            server_default=sa.text('clock_timestamp()'),
-        ),
-        sa.PrimaryKeyConstraint('run_id', name='pk_staging_email_test_runs'),
-        sa.CheckConstraint(
-            "run_id ~ '^[0-9a-f]{32}$'",
-            name='ck_staging_email_test_run_id_format',
-        ),
-        sa.CheckConstraint(
-            "expires_at = started_at + INTERVAL '1 hour'",
-            name='ck_staging_email_test_run_one_hour_window',
-        ),
+        # PostgreSQL's INSERT trigger supplies this value from clock_timestamp().
+        # No server default is declared so SQLite schema tests remain portable.
+        sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
+        *registry_constraints,
     )
     op.create_index(
         'ix_staging_email_test_runs_expiry',
         'staging_email_test_runs', ['expires_at'],
     )
 
-    # Existing rows remain NULL. A run association must be present on INSERT;
-    # the trigger prevents assigning or replacing it later.
-    op.add_column(
-        'email_outbox',
-        sa.Column('staging_test_run_id', sa.String(length=32), nullable=True),
+    # Existing outbox rows remain NULL; no backfill or default is introduced.
+    outbox_column = sa.Column(
+        'staging_test_run_id', sa.String(length=32), nullable=True,
     )
-    op.create_foreign_key(
-        'fk_email_outbox_staging_test_run',
-        'email_outbox', 'staging_email_test_runs',
-        ['staging_test_run_id'], ['run_id'], ondelete='RESTRICT',
-    )
+    if is_sqlite:
+        # SQLite cannot ALTER TABLE to add a standalone FK constraint.
+        with op.batch_alter_table('email_outbox', recreate='always') as batch:
+            batch.add_column(outbox_column)
+            batch.create_foreign_key(
+                'fk_email_outbox_staging_test_run',
+                'staging_email_test_runs',
+                ['staging_test_run_id'], ['run_id'], ondelete='RESTRICT',
+            )
+    else:
+        op.add_column('email_outbox', outbox_column)
+        op.create_foreign_key(
+            'fk_email_outbox_staging_test_run',
+            'email_outbox', 'staging_email_test_runs',
+            ['staging_test_run_id'], ['run_id'], ondelete='RESTRICT',
+        )
     op.create_index(
         'ix_email_outbox_staging_test_run',
         'email_outbox', ['staging_test_run_id'],
     )
 
+    if not is_postgresql:
+        return
+
+    # The database triggers below are PostgreSQL-specific and are deliberately
+    # not emulated by SQLite migration-only tests.
     op.execute("""
         CREATE FUNCTION prevent_staging_email_test_run_mutation()
         RETURNS trigger
@@ -65,11 +89,12 @@ def upgrade():
                 IF NEW.revoked_at IS NOT NULL THEN
                     RAISE EXCEPTION 'A Staging email test run cannot be registered already revoked';
                 END IF;
-                -- Lifecycle timestamps are assigned by PostgreSQL, never by
-                -- the caller. Keep the one-hour window anchored to DB time.
                 NEW.started_at := clock_timestamp();
                 NEW.expires_at := NEW.started_at + INTERVAL '1 hour';
                 NEW.created_at := clock_timestamp();
+                IF NEW.run_id !~ '^[0-9a-f]{32}$' THEN
+                    RAISE EXCEPTION 'Staging email test-run ID must be 32 lowercase hexadecimal characters';
+                END IF;
                 RETURN NEW;
             END IF;
 
@@ -85,13 +110,11 @@ def upgrade():
             END IF;
 
             IF OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL THEN
-                -- A caller can request revocation, but cannot choose its time.
                 NEW.revoked_at := clock_timestamp();
             ELSIF OLD.revoked_at IS NOT NULL
                   AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at THEN
                 RAISE EXCEPTION 'Staging email test-run revocation is permanent';
             END IF;
-
             RETURN NEW;
         END;
         $$;
@@ -122,8 +145,23 @@ def upgrade():
 
 
 def downgrade():
-    raise RuntimeError(
-        '0024 is intentionally irreversible: dropping it would destroy '
-        'durable Staging email test-run authorization history. Use an '
-        'explicit, separately reviewed archival procedure if removal is required.'
+    bind = op.get_bind()
+    if bind.dialect.name == 'postgresql':
+        raise RuntimeError(
+            '0024 is intentionally irreversible on PostgreSQL: dropping it '
+            'would destroy durable Staging email test-run authorization history. '
+            'Use an explicit, separately reviewed archival procedure if removal is required.'
+        )
+
+    # SQLite is used only for disposable migration regression databases.
+    op.drop_index('ix_email_outbox_staging_test_run', table_name='email_outbox')
+    with op.batch_alter_table('email_outbox', recreate='always') as batch:
+        batch.drop_constraint(
+            'fk_email_outbox_staging_test_run', type_='foreignkey',
+        )
+        batch.drop_column('staging_test_run_id')
+    op.drop_index(
+        'ix_staging_email_test_runs_expiry',
+        table_name='staging_email_test_runs',
     )
+    op.drop_table('staging_email_test_runs')

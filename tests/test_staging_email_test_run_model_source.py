@@ -21,7 +21,8 @@ def test_registry_model_declares_durable_utc_lifecycle_fields():
     assert 'run_id = db.Column(db.String(32), primary_key=True)' in source
     assert 'db.DateTime(timezone=True)' in source
     assert 'started_at' in source and 'expires_at' in source and 'revoked_at' in source
-    assert 'server_default=db.func.clock_timestamp()' in source
+    assert 'server_default=db.func.clock_timestamp()' not in source
+    assert 'db.DateTime(timezone=True)' in source
     assert "INTERVAL '1 hour'" in source
     assert "^[0-9a-f]{32}$" in source
     assert "passive_deletes='all'" in source
