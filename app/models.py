@@ -309,7 +309,6 @@ class StagingEmailTestRun(db.Model):
     updated_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
     __table_args__ = (
         db.Index('ix_email_outbox_due', 'status', 'next_attempt_at', 'claim_expires_at'),
-        db.Index('ix_email_outbox_staging_test_run', 'staging_test_run_id'),
         db.CheckConstraint("status IN ('pending','processing','sent','retry','failed','suppressed')", name='ck_email_outbox_status'),
         db.CheckConstraint('attempt_count >= 0 AND max_attempts > 0', name='ck_email_outbox_attempts'),
     )
