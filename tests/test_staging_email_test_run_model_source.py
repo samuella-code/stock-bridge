@@ -26,6 +26,7 @@ def test_registry_model_declares_durable_utc_lifecycle_fields():
     assert "INTERVAL '1 hour'" in source
     assert "^[0-9a-f]{32}$" in source
     assert "passive_deletes='all'" in source
+    assert 'approved_recipients' in source
 
 
 def test_outbox_model_declares_nullable_restrictive_run_association():
@@ -34,3 +35,4 @@ def test_outbox_model_declares_nullable_restrictive_run_association():
     assert "db.ForeignKey('staging_email_test_runs.run_id', ondelete='RESTRICT')" in source
     assert 'nullable=True' in source
     assert "ix_email_outbox_staging_test_run" in source
+    assert 'staging_test_run_associated_at' in source

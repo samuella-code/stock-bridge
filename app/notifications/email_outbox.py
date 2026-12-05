@@ -208,7 +208,6 @@ def dispatch_one(user_id=None, business_id=None, now=None, event_types=None):
         finish(row_id, token, 'suppressed', now, last_error=None)
         return 'suppressed'
     payload, subject, recipient = dict(row.payload), row.subject, row.recipient_email
-    created_at = row.created_at
     attempts, maximum, kind = row.attempt_count, row.max_attempts, row.event_type
     try:
         if kind in ('daily_summary', 'weekly_summary'):
@@ -289,7 +288,7 @@ def dispatch_one(user_id=None, business_id=None, now=None, event_types=None):
 
         db.session.commit()  # No database locks or open transaction during SMTP.
         current_policy = policy()
-        if not current_policy.permits_job(recipient, payload, created_at):
+        if not current_policy.permits_job(recipient, row):
             finish(row_id, token, 'suppressed', datetime.utcnow(), last_error=None)
             return 'suppressed'
         if not email_service._send_email(subject, recipient, body, html=html):

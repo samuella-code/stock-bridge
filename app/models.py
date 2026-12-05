@@ -278,6 +278,7 @@ class StagingEmailTestRun(db.Model):
     created_at = db.Column(
         db.DateTime(timezone=True), nullable=False,
     )
+    approved_recipients = db.Column(db.JSON, nullable=False, default=list, server_default='[]')
     outbox_records = db.relationship(
         'EmailOutbox', back_populates='staging_test_run',
         passive_deletes='all',
@@ -307,6 +308,7 @@ class EmailOutbox(db.Model):
         'StagingEmailTestRun', back_populates='outbox_records',
         foreign_keys=[staging_test_run_id],
     )
+    staging_test_run_associated_at = db.Column(db.DateTime(timezone=True), nullable=True)
     business_id = db.Column(db.Integer, db.ForeignKey('business.id', ondelete='CASCADE'), nullable=False)
     recipient_user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
     recipient_email = db.Column(db.String(180), nullable=False)
