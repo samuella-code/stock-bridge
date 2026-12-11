@@ -291,6 +291,9 @@ def dispatch_one(user_id=None, business_id=None, now=None, event_types=None):
         if not current_policy.permits_job(recipient, row):
             finish(row_id, token, 'suppressed', datetime.utcnow(), last_error=None)
             return 'suppressed'
+        # policy() performs its isolated registry read in a savepoint. Close
+        # the resulting read transaction before making the SMTP call.
+        db.session.commit()
         if not email_service._send_email(subject, recipient, body, html=html):
             raise RuntimeError('TransportUnavailable')
     except Exception as error:

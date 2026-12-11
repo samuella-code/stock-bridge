@@ -117,6 +117,11 @@ def complete(receipt, result_reference):
 
 @event.listens_for(Session, 'before_commit')
 def prevent_pending_commit(session):
+    # Registry authorization reads use SAVEPOINTs to isolate lookup failures.
+    # Releasing a nested transaction is not a business commit and must not
+    # trigger the submission completion guard.
+    if session.in_nested_transaction():
+        return
     ids = session.info.get(TRACKING, set())
     if ids:
         session.flush()

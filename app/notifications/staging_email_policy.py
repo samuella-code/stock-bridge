@@ -190,7 +190,14 @@ def stamp_test_job(row):
     """Associate only newly queued, allowlisted jobs with the selected durable run."""
     selected = policy()
     if selected.mode == 'staging' and selected.allows(row.recipient_email):
-        row.staging_test_run_id = selected.run_id
         if db.session.get_bind().dialect.name == 'sqlite':
-            row.staging_test_run_associated_at = _database_now()
+            try:
+                with db.session.begin_nested():
+                    associated_at = _database_now()
+            except Exception:
+                return row
+            if associated_at is None:
+                return row
+            row.staging_test_run_associated_at = associated_at
+        row.staging_test_run_id = selected.run_id
     return row

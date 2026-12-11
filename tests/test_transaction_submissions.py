@@ -15,6 +15,34 @@ def context(client):
     return Business.query.get(bid).user_id, bid
 
 
+def test_nested_savepoint_release_does_not_bypass_outer_submission_guard(client):
+    from app.transaction_submissions import TRACKING
+    uid, bid = context(client)
+    receipt, replay = claim(issue_token(uid, bid, 'sale'), uid, bid, 'sale', {'qty': 1})
+    assert not replay
+    receipt_id = receipt.id
+    with db.session.begin_nested():
+        pass
+    # Savepoint release is safe; the same incomplete receipt still blocks the
+    # actual outer commit, so nested handling cannot authorize an incomplete submission.
+    with pytest.raises(SubmissionError, match='Complete submission receipts'):
+        db.session.commit()
+    db.session.rollback()
+    assert TransactionSubmission.query.filter_by(id=receipt_id).count() == 0
+    assert TRACKING not in db.session.info
+
+
+def test_completed_submission_remains_committable_after_nested_release(client):
+    uid, bid = context(client)
+    receipt, replay = claim(issue_token(uid, bid, 'sale'), uid, bid, 'sale', {'qty': 2})
+    assert not replay
+    with db.session.begin_nested():
+        pass
+    complete(receipt, 'sale:outer-commit')
+    db.session.commit()
+    assert TransactionSubmission.query.one().result_reference == 'sale:outer-commit'
+
+
 def test_replay_changed_payload_and_identical_new_transaction(client):
     uid, bid = context(client)
     token = issue_token(uid, bid, 'sale')
