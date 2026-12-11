@@ -11,7 +11,7 @@ def test_registry_has_immutable_lifecycle_fields_and_utc_timestamp_types():
     table = StagingEmailTestRun.__table__
 
     assert set(table.columns.keys()) == {
-        'run_id', 'started_at', 'expires_at', 'revoked_at', 'created_at',
+        'run_id', 'started_at', 'expires_at', 'revoked_at', 'created_at', 'approved_recipients',
     }
     assert table.c.run_id.primary_key
     assert table.c.run_id.type.length == 32
@@ -19,6 +19,7 @@ def test_registry_has_immutable_lifecycle_fields_and_utc_timestamp_types():
     assert table.c.expires_at.nullable is False
     assert table.c.revoked_at.nullable is True
     assert table.c.created_at.nullable is False
+    assert table.c.approved_recipients.nullable is False
     for name in ('started_at', 'expires_at', 'revoked_at', 'created_at'):
         assert table.c[name].type.timezone is True
 
@@ -38,6 +39,8 @@ def test_outbox_run_association_is_nullable_and_restricts_registry_deletion():
     foreign_key = next(iter(column.foreign_keys))
 
     assert column.nullable is True
+    assert EmailOutbox.__table__.c.staging_test_run_associated_at.nullable is True
+    assert EmailOutbox.__table__.c.staging_test_run_associated_at.type.timezone is True
     assert foreign_key.target_fullname == 'staging_email_test_runs.run_id'
     assert foreign_key.ondelete == 'RESTRICT'
     assert any(index.name == 'ix_email_outbox_staging_test_run'
