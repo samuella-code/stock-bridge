@@ -34,7 +34,7 @@ def test_revision_is_the_single_head_and_follows_snapshot_head():
     if not predecessor.exists():
         pytest.skip('Full migration-chain verification requires the original repository')
     scripts = ScriptDirectory.from_config(config)
-    assert scripts.get_heads() == ['0025_staging_email_run_allowlists']
+    assert scripts.get_heads() == ['0025_staging_email_run_allowlist']
 
 
 def test_upgrade_emits_registry_fk_and_immutability_triggers_without_connecting():
@@ -126,11 +126,11 @@ def test_0025_is_single_head_and_follows_0024():
     spec = importlib.util.spec_from_file_location('migration_0025', MIGRATION_0025_PATH)
     migration = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
-    assert migration.revision == '0025_staging_email_run_allowlists'
+    assert migration.revision == '0025_staging_email_run_allowlist'
     assert migration.down_revision == '0024_staging_email_test_runs'
     if (ROOT / 'migrations' / 'versions' / '0023_customer_email_summaries.py').exists():
         scripts = ScriptDirectory.from_config(config)
-        assert scripts.get_heads() == ['0025_staging_email_run_allowlists']
+        assert scripts.get_heads() == ['0025_staging_email_run_allowlist']
 
 
 def test_0025_adds_immutable_allowlist_and_database_association_timestamp():
