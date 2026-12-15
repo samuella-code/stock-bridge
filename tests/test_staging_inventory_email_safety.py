@@ -99,6 +99,17 @@ def test_revocation_blocks_claim_and_dispatch(app, staging):
     assert not staging
 
 
+def test_revocation_releases_transaction_on_missing_or_already_revoked_run(app, staging):
+    assert revoke_test_run('0' * 32) is False
+    assert not db.session().in_transaction()
+
+    run = activate(app)
+    assert revoke_test_run(run.run_id) is True
+    assert not db.session().in_transaction()
+    assert revoke_test_run(run.run_id) is True
+    assert not db.session().in_transaction()
+
+
 def test_allowlist_rechecked_after_render(app, staging, monkeypatch):
     activate(app)
     client, _, _ = setup(app)
@@ -205,14 +216,37 @@ def test_browser_and_worker_share_blocked_policy(app, staging):
     assert EmailOutbox.query.one().attempt_count == 0 and not staging
 
 
-def test_smtp_runs_without_open_database_transaction(app, staging, monkeypatch):
+def test_staging_smtp_runs_with_authorization_transaction(app, staging, monkeypatch):
     activate(app)
     client, _, _ = setup(app)
     sale(client, product(client), 3)
     def transport(*args, **kwargs):
+        assert db.session().in_transaction()
+        staging.append(args)
+        return True
+    monkeypatch.setattr('app.email_service._send_email', transport)
+    assert dispatch_one() == 'sent'
+
+
+def test_production_smtp_runs_without_open_database_transaction(app, staging, monkeypatch):
+    from app.config_safety import PRODUCTION_PROJECT_ID
+    monkeypatch.setenv('VERCEL_PROJECT_ID', PRODUCTION_PROJECT_ID)
+    monkeypatch.setenv('VERCEL_ENV', 'production')
+    monkeypatch.setenv('VERCEL_TARGET_ENV', 'production')
+    app.config.update(
+        INVENTORY_EMAIL_BASE_URL='https://stockbridge.example',
+        STAGING_INVENTORY_EMAIL_TEST_ENABLED=False,
+        STAGING_INVENTORY_EMAIL_CONTINUOUS_ENABLED=False,
+    )
+    assert policy().mode == 'production'
+    client, _, _ = setup(app)
+    sale(client, product(client), 3)
+
+    def transport(*args, **kwargs):
         assert not db.session().in_transaction()
         staging.append(args)
         return True
+
     monkeypatch.setattr('app.email_service._send_email', transport)
     assert dispatch_one() == 'sent'
 
