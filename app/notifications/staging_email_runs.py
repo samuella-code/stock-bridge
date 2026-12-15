@@ -65,10 +65,14 @@ def register_test_run(recipients):
 def revoke_test_run(run_id):
     if not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id):
         raise ValueError('Invalid Staging email test-run ID')
-    run = db.session.get(StagingEmailTestRun, run_id)
+    run = (StagingEmailTestRun.query.filter_by(run_id=run_id)
+           .populate_existing().with_for_update().one_or_none())
     if run is None:
+        db.session.rollback()
         return False
     if run.revoked_at is None:
         run.revoked_at = datetime.now(timezone.utc)  # PostgreSQL trigger replaces this value.
         db.session.commit()
+    else:
+        db.session.rollback()
     return True

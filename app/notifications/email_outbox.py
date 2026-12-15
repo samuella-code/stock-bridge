@@ -10,7 +10,7 @@ from sqlalchemy import and_, or_, update, event
 from sqlalchemy.orm import Session
 import requests
 from app import csrf, db
-from app.models import Business, EmailOutbox, NotificationPreference, User
+from app.models import Business, EmailOutbox, NotificationPreference, StagingEmailTestRun, User
 from app import email_service
 from app.notifications.staging_email_policy import policy, stamp_test_job
 
@@ -160,11 +160,12 @@ def claim(now=None, user_id=None, business_id=None, event_types=None):
     return (row_id, token) if changed.rowcount == 1 else None
 
 
-def finish(row_id, token, status, now, **values):
+def finish(row_id, token, status, now, *, commit=True, **values):
     result = db.session.execute(update(EmailOutbox).where(EmailOutbox.id == row_id,
         EmailOutbox.status == 'processing', EmailOutbox.claim_token == token).values(
             status=status, claim_token=None, claim_expires_at=None, updated_at=now, **values))
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return result.rowcount == 1
 
 
@@ -286,18 +287,57 @@ def dispatch_one(user_id=None, business_id=None, now=None, event_types=None):
                 link=link,
             )
 
-        db.session.commit()  # No database locks or open transaction during SMTP.
         current_policy = policy()
         if not current_policy.permits_job(recipient, row):
             finish(row_id, token, 'suppressed', datetime.utcnow(), last_error=None)
             return 'suppressed'
-        # policy() performs its isolated registry read in a savepoint. Close
-        # the resulting read transaction before making the SMTP call.
-        db.session.commit()
+        if current_policy.mode == 'staging':
+            # Stable lock order: registry, recipient, business. Suspension
+            # updates the same account/business rows; revocation locks registry.
+            run = (StagingEmailTestRun.query.filter_by(run_id=current_policy.run_id)
+                   .populate_existing().with_for_update().one_or_none())
+            locked_owner = (User.query.filter_by(id=row.recipient_user_id)
+                            .populate_existing().with_for_update().one_or_none())
+            locked_business = (Business.query.filter_by(id=row.business_id)
+                               .populate_existing().with_for_update().one_or_none())
+            locked_outbox = (EmailOutbox.query.filter_by(id=row_id)
+                             .populate_existing().with_for_update().one_or_none())
+            fresh = policy()
+            if (run is None or locked_owner is None or locked_business is None
+                    or locked_outbox is None
+                    or run.revoked_at is not None or fresh.mode != 'staging'
+                    or fresh.run_id != current_policy.run_id
+                    or not fresh.permits_job(recipient, locked_outbox)
+                    or locked_outbox.status != 'processing'
+                    or locked_outbox.claim_token != token
+                    or locked_outbox.recipient_user_id != locked_owner.id
+                    or locked_outbox.business_id != locked_business.id
+                    or locked_business.user_id != locked_owner.id
+                    or locked_owner.role == 'admin' or locked_owner.suspended_at
+                    or locked_business.suspended_at or not locked_owner.email_verified_at
+                    or locked_owner.email != recipient or not valid_recipient(recipient)):
+                db.session.rollback()
+                finish(row_id, token, 'suppressed', datetime.utcnow(), last_error=None)
+                return 'suppressed'
+            # Keep registry, account, business, and lease locks through SMTP
+            # and the claim-token guarded sent transition.
+        else:
+            # Production retains its existing registry-free delivery path.
+            db.session.commit()
         if not email_service._send_email(subject, recipient, body, html=html):
             raise RuntimeError('TransportUnavailable')
+        if current_policy.mode == 'staging':
+            # Record successful delivery under the same locks/transaction.
+            # SMTP acceptance and this commit cannot be made atomic.
+            recorded = finish(row_id, token, 'sent', datetime.utcnow(), commit=False,
+                              sent_at=datetime.utcnow(), last_error=None)
+            if not recorded:
+                raise RuntimeError('ClaimLost')
+            db.session.commit()
     except Exception as error:
         db.session.rollback()
+        if isinstance(error, RuntimeError) and str(error) == 'ClaimLost':
+            return 'claim_lost'
         # Exception strings can contain SMTP credentials/provider URLs. Never log them.
         error_type = type(error).__name__[:60]
         current_app.logger.warning(
@@ -315,10 +355,11 @@ def dispatch_one(user_id=None, business_id=None, now=None, event_types=None):
         )
         return status
 
-    finish(
-        row_id, token, 'sent', datetime.utcnow(),
-        sent_at=datetime.utcnow(), last_error=None
-    )
+    if current_policy.mode == 'production':
+        finish(
+            row_id, token, 'sent', datetime.utcnow(),
+            sent_at=datetime.utcnow(), last_error=None
+        )
     return 'sent'
 
 @worker_bp.route('/internal/inventory-emails/dispatch', methods=['GET', 'POST'])
