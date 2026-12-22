@@ -124,9 +124,11 @@ def pg_schema():
         context = MigrationContext.configure(connection=connection)
         migration_0024 = _migration("0024_staging_email_test_runs.py", "step2_migration_0024")
         migration_0025 = _migration("0025_staging_email_run_allowlists.py", "step2_migration_0025")
+        migration_0026 = _migration("0026_staging_email_allowlist_jsonb_compare.py", "step2_migration_0026")
         with Operations.context(context):
             migration_0024.upgrade()
             migration_0025.upgrade()
+            migration_0026.upgrade()
         connection.commit()
         yield connection
     finally:
@@ -150,10 +152,14 @@ def _run(connection, run_id: str, recipients) -> None:
     """), {"run_id": run_id, "recipients": json.dumps(recipients)})
 
 
-def _expect_rejected(connection, statement: str, parameters: dict) -> None:
-    with pytest.raises(DBAPIError):
+def _expect_rejected(connection, statement: str, parameters: dict, expected_sqlstate: str | None = None) -> None:
+    with pytest.raises(DBAPIError) as error:
         with connection.begin_nested():
             connection.execute(text(statement), parameters)
+    sqlstate = getattr(error.value.orig, "sqlstate", None) or getattr(error.value.orig, "pgcode", None)
+    assert sqlstate in {"P0001", "23502", "23503", "23505", "23514"}
+    if expected_sqlstate is not None:
+        assert sqlstate == expected_sqlstate
 
 
 def _insert_outbox(connection, recipient: str, run_id: str | None):
@@ -217,7 +223,76 @@ def test_allowlist_is_immutable(pg_schema):
         UPDATE staging_email_test_runs
            SET approved_recipients=CAST(:recipients AS json)
          WHERE run_id=:run_id
-    """, {"run_id": run_id, "recipients": '["two@example.com"]'})
+    """, {"run_id": run_id, "recipients": '["two@example.com"]'}, expected_sqlstate="P0001")
+
+
+def test_staging_run_cannot_be_deleted(pg_schema):
+    run_id = uuid.uuid4().hex
+    _run(pg_schema, run_id, ["one@example.com"])
+    _expect_rejected(pg_schema, "DELETE FROM staging_email_test_runs WHERE run_id=:run_id",
+                     {"run_id": run_id})
+
+
+@pytest.mark.parametrize("field", ["run_id", "started_at", "expires_at", "created_at"])
+def test_staging_run_lifecycle_fields_are_immutable(pg_schema, field):
+    run_id = uuid.uuid4().hex
+    _run(pg_schema, run_id, ["one@example.com"])
+    values = {
+        "run_id": ":replacement_run_id",
+        "started_at": "clock_timestamp() + interval '1 second'",
+        "expires_at": "clock_timestamp() + interval '2 hours'",
+        "created_at": "clock_timestamp() + interval '1 second'",
+    }
+    parameters = {"run_id": run_id}
+    if field == "run_id":
+        parameters["replacement_run_id"] = uuid.uuid4().hex
+    _expect_rejected(
+        pg_schema,
+        f"UPDATE staging_email_test_runs SET {field}={values[field]} WHERE run_id=:run_id",
+        parameters,
+    )
+
+
+def test_revocation_cannot_be_changed_after_revoking(pg_schema):
+    run_id = uuid.uuid4().hex
+    _run(pg_schema, run_id, ["one@example.com"])
+    pg_schema.execute(text(
+        "UPDATE staging_email_test_runs SET revoked_at=clock_timestamp() WHERE run_id=:run_id"
+    ), {"run_id": run_id})
+    _expect_rejected(pg_schema, """
+        UPDATE staging_email_test_runs SET revoked_at=NULL WHERE run_id=:run_id
+    """, {"run_id": run_id})
+
+
+def test_expired_run_cannot_be_associated_with_outbox(pg_schema):
+    run_id = uuid.uuid4().hex
+    _run(pg_schema, run_id, ["one@example.com"])
+    # The insert trigger supplies fresh lifecycle timestamps and lifecycle
+    # fields are otherwise immutable. Age only this disposable fixture row;
+    # keep the actual 0025 outbox association trigger enabled for the assertion.
+    trigger_change = pg_schema.begin_nested()
+    try:
+        pg_schema.execute(text(
+            "ALTER TABLE staging_email_test_runs DISABLE TRIGGER trg_staging_email_test_runs_immutable"
+        ))
+        pg_schema.execute(text("""
+            UPDATE staging_email_test_runs
+               SET started_at=statement_timestamp() - interval '2 hours',
+                   expires_at=statement_timestamp() - interval '1 hour'
+             WHERE run_id=:run_id
+        """), {"run_id": run_id})
+        pg_schema.execute(text(
+            "ALTER TABLE staging_email_test_runs ENABLE TRIGGER trg_staging_email_test_runs_immutable"
+        ))
+        trigger_change.commit()
+    except Exception:
+        if trigger_change.is_active:
+            trigger_change.rollback()
+        raise
+    _expect_rejected(pg_schema, """
+        INSERT INTO email_outbox (recipient_email, staging_test_run_id)
+        VALUES ('one@example.com', :run_id)
+    """, {"run_id": run_id})
 
 
 def test_valid_association_gets_database_timestamp_and_is_immutable(pg_schema):
