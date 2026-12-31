@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy import event
 
 from app import db, email_service
-from app.admin import reminder_service as service, notification_data
+from app.admin import reminder_service as service, notification_data, reminders
 from app.config_safety import STAGING_PROJECT_ID
 from app.models import (User,Business,AccountBilling,RecurringSubscription,Payment,AdminReminderDelivery,
     AdminReminderBatch,AdminReminderSchedule,CustomerReminderPreference,AdminAlertPreference,
@@ -483,7 +483,12 @@ def test_winback_payment_after_claim_suppresses_smtp(client,records,approved):
     assert send(records,batch)[0]['status']=='suppressed' and not approved
 
 
-def test_send_panel_posts_and_employee_cannot_access(client,records,approved):
+def test_send_panel_posts_and_employee_cannot_access(client,records,approved,monkeypatch):
+    class FrozenDateTime(datetime):
+        @classmethod
+        def utcnow(cls):return NOW
+
+    monkeypatch.setattr(reminders,'datetime',FrozenDateTime)
     admin_login(client)
     response=client.post('/admin/reminders/trial',data=dict(action='send',owners=str(records[1].id),
         request_key='http_send_request_123',message=service.MESSAGES['trial']))
